@@ -16,6 +16,19 @@ export const getMembre = (tenantId, membreId) =>
     .then((r) => r.data)
 
 /**
+ * Première étape de l'ajout : l'adresse seule.
+ * Réponse : { statut: 'nouveau' | 'invitation' | 'activation' }
+ *   - nouveau    : aucun compte, demander prénom, nom et genre
+ *   - invitation : compte actif, il recevra une invitation à accepter
+ *   - activation : compte jamais activé, il recevra un nouveau lien
+ * Erreur 400 sur email si l'adresse ne peut pas être ajoutée.
+ */
+export const verifierEmailMembre = (tenantId, email) =>
+  api
+    .post(`accounts/tenants/${tenantId}/membres/verifier-email/`, { email })
+    .then((r) => r.data)
+
+/**
  * Inviter ou ajouter un membre.
  * payload : { nom?, prenom?, email, role }
  * nom et prenom sont obligatoires seulement si l'utilisateur n'existe pas encore.

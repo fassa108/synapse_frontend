@@ -5,8 +5,11 @@
  * - « Apprenants de l'organisme » : plusieurs à la fois (recherche, tout
  *   sélectionner) ; ceux déjà inscrits ailleurs sont grisés avec leur
  *   promotion, au lieu d'être refusés après coup.
- * - « Nouvel apprenant » : le compte est créé (invitation par email) et
- *   inscrit dans la foulée ; la fenêtre reste ouverte pour le suivant.
+ * - « Nouvel apprenant » : l'adresse d'abord. Sans compte, on demande
+ *   prénom, nom et genre, le compte est créé (lien d'activation) et
+ *   inscrit dans la foulée ; un compte jamais activé est ajouté et inscrit ;
+ *   un compte déjà actif reçoit une invitation à accepter et ne pourra
+ *   être inscrit qu'ensuite. La fenêtre reste ouverte pour le suivant.
  *
  * Props : tenantId, promotion ({ id, nom }), inscrits (ids des apprenants déjà inscrits)
  * Émet : fermer, inscrits (au moins une inscription faite : recharger la liste)
@@ -21,6 +24,7 @@ import TextInput from '../ui/TextInput.vue'
 import { getMembres, inviterMembre } from '../../services/membres'
 import { inscrireApprenants } from '../../services/pedagogie'
 import { useFormulaire } from '../../composables/useFormulaire'
+import { useVerificationEmail } from '../../composables/useVerificationEmail'
 import { erreurEmail, erreurTexte } from '../../utils/validation'
 
 const props = defineProps({
@@ -116,29 +120,68 @@ const GENRES = [
 const form = reactive({ prenom: '', nom: '', email: '', genre: '' })
 const ajoutes = ref([]) // créés et inscrits pendant cette ouverture
 
-const { erreur: erreurChamp, quitter, modifier, toutVerifier, erreursDuServeur } = useFormulaire({
-  prenom: () => erreurTexte(form.prenom, { libelle: 'Le prénom', max: 100 }),
-  nom: () => erreurTexte(form.nom, { libelle: 'Le nom', max: 100 }),
+// En deux temps : l'adresse d'abord, puis seulement ce qui est utile
+const { statut, verifier, reinitialiser: changerEmail, explication } = useVerificationEmail(props.tenantId)
+const nouveauCompte = computed(() => statut.value === 'nouveau')
+
+const { erreur: erreurChamp, quitter, modifier, toutVerifier, reinitialiser, erreursDuServeur } = useFormulaire({
+  prenom: () => (nouveauCompte.value ? erreurTexte(form.prenom, { libelle: 'Le prénom', max: 100 }) : ''),
+  nom: () => (nouveauCompte.value ? erreurTexte(form.nom, { libelle: 'Le nom', max: 100 }) : ''),
   email: () => erreurEmail(form.email),
 })
 const champ = (n) => ({ name: n, 'aria-invalid': !!erreurChamp(n), onBlur: () => quitter(n), onInput: () => modifier(n) })
 
-const creerEtInscrire = async () => {
+const libelleNouveau = computed(() =>
+  ({ nouveau: 'Créer et inscrire', activation: 'Ajouter et inscrire', invitation: "Envoyer l'invitation" })[statut.value] ?? 'Continuer'
+)
+
+const viderFormulaire = () => {
+  Object.assign(form, { prenom: '', nom: '', email: '', genre: '' })
+  changerEmail()
+  reinitialiser()
+}
+
+const modifierEmail = () => {
+  changerEmail()
+  erreur.value = ''
+}
+
+const envoyer = async (action) => {
   succes.value = erreur.value = ''
   refus.value = []
-  if (!toutVerifier()) return
   enCours.value = true
   try {
-    const payload = { prenom: form.prenom.trim(), nom: form.nom.trim(), email: form.email.trim(), role: 'APPRENANT' }
-    if (form.genre) payload.genre = form.genre
+    await action()
+  } catch (e) {
+    erreur.value = e.response?.status === 400 ? erreursDuServeur(e.response.data) : "L'ajout a échoué. Réessayez."
+  } finally {
+    enCours.value = false
+  }
+}
+
+const creerEtInscrire = () => {
+  // Étape 1 : l'adresse seule
+  if (!statut.value) {
+    if (toutVerifier(['email'])) envoyer(() => verifier(form.email))
+    return
+  }
+  if (!toutVerifier()) return
+
+  envoyer(async () => {
+    const payload = { email: form.email.trim(), role: 'APPRENANT' }
+    if (nouveauCompte.value) {
+      Object.assign(payload, { prenom: form.prenom.trim(), nom: form.nom.trim() })
+      if (form.genre) payload.genre = form.genre
+    }
     const membre = await inviterMembre(props.tenantId, payload)
+
     // Compte déjà actif ailleurs : il doit d'abord accepter l'invitation,
     // on ne peut donc pas encore l'inscrire dans la promotion.
     if (membre.en_attente_acceptation) {
       succes.value =
-        `${membre.email} a déjà un compte EduHub : une invitation à rejoindre l'organisme lui a été envoyée. ` +
+        `Invitation envoyée à ${membre.email}. ` +
         `Vous pourrez l'inscrire dans la promotion une fois l'invitation acceptée.`
-      Object.assign(form, { prenom: '', nom: '', email: '', genre: '' })
+      viderFormulaire()
       return
     }
     const nomComplet = `${membre.utilisateur_prenom} ${membre.utilisateur_nom}`.trim()
@@ -146,16 +189,10 @@ const creerEtInscrire = async () => {
     const nb = await inscrire([membre.utilisateur], { [String(membre.utilisateur)]: nomComplet })
     if (nb) {
       ajoutes.value.unshift(nomComplet)
-      succes.value = membre.invitation_envoyee
-        ? `${nomComplet} est inscrit et a reçu son invitation par email.`
-        : `${nomComplet} (compte existant) est inscrit.`
+      succes.value = `${nomComplet} est inscrit et a reçu un lien d'activation par email.`
     }
-    Object.assign(form, { prenom: '', nom: '', email: '', genre: '' })
-  } catch (e) {
-    erreur.value = e.response?.status === 400 ? erreursDuServeur(e.response.data) : "L'ajout a échoué. Réessayez."
-  } finally {
-    enCours.value = false
-  }
+    viderFormulaire()
+  })
 }
 
 const fermer = () => {
@@ -248,20 +285,46 @@ const fermer = () => {
 
           <!-- Nouvel apprenant -->
           <form v-else id="form-nouvel-apprenant" class="flex flex-col gap-3" novalidate @submit.prevent="creerEtInscrire">
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <FormField label="Prénom" required :error="erreurChamp('prenom')">
-                <TextInput v-model="form.prenom" v-bind="champ('prenom')" maxlength="100" placeholder="Awa" :disabled="enCours" />
-              </FormField>
-              <FormField label="Nom" required :error="erreurChamp('nom')">
-                <TextInput v-model="form.nom" v-bind="champ('nom')" maxlength="100" placeholder="Ndiaye" :disabled="enCours" />
-              </FormField>
-            </div>
-            <FormField label="Adresse e-mail" required :error="erreurChamp('email')" hint="Il reçoit un lien pour activer son compte.">
+            <!-- Étape 1 : l'adresse -->
+            <FormField
+              v-if="!statut"
+              label="Adresse e-mail"
+              required
+              :error="erreurChamp('email')"
+              hint="EduHub vérifie d'abord si cette personne a déjà un compte."
+            >
               <TextInput v-model="form.email" v-bind="champ('email')" type="email" placeholder="awa.ndiaye@exemple.sn" :disabled="enCours" />
             </FormField>
-            <FormField label="Genre" hint="Facultatif : statistiques femmes / hommes des rapports.">
-              <AppSelect v-model="form.genre" :options="GENRES" placeholder="Non renseigné" placeholder-selectable :disabled="enCours" />
-            </FormField>
+
+            <!-- Étape 2 : l'adresse vérifiée, puis ce qui reste à saisir -->
+            <template v-else>
+              <div class="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 font-['Plus_Jakarta_Sans'] text-sm">
+                <span class="truncate text-gray-900">{{ form.email.trim() }}</span>
+                <button type="button" class="shrink-0 text-xs font-semibold text-indigo-600 hover:underline" :disabled="enCours" @click="modifierEmail">
+                  Modifier
+                </button>
+              </div>
+
+              <template v-if="nouveauCompte">
+                <p class="font-['Plus_Jakarta_Sans'] text-xs text-zinc-500">
+                  Aucun compte EduHub pour cette adresse : il sera créé et recevra un lien d'activation.
+                </p>
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <FormField label="Prénom" required :error="erreurChamp('prenom')">
+                    <TextInput v-model="form.prenom" v-bind="champ('prenom')" maxlength="100" placeholder="Awa" :disabled="enCours" />
+                  </FormField>
+                  <FormField label="Nom" required :error="erreurChamp('nom')">
+                    <TextInput v-model="form.nom" v-bind="champ('nom')" maxlength="100" placeholder="Ndiaye" :disabled="enCours" />
+                  </FormField>
+                </div>
+                <FormField label="Genre" hint="Facultatif : statistiques femmes / hommes des rapports.">
+                  <AppSelect v-model="form.genre" :options="GENRES" placeholder="Non renseigné" placeholder-selectable :disabled="enCours" />
+                </FormField>
+              </template>
+
+              <InfoBanner v-else variant="info" :message="explication(form.email.trim())" />
+            </template>
+
             <div v-if="ajoutes.length" class="rounded-xl bg-emerald-50 px-4 py-2.5 font-['Plus_Jakarta_Sans'] text-xs text-emerald-800">
               <i class="fa-solid fa-check mr-1"></i>Ajoutés : {{ ajoutes.join(', ') }}
             </div>
@@ -280,7 +343,7 @@ const fermer = () => {
             Inscrire<template v-if="selection.length"> ({{ selection.length }})</template>
           </AppButton>
           <AppButton v-else type="submit" form="form-nouvel-apprenant" icon="fa-solid fa-user-plus" :loading="enCours">
-            Créer et inscrire
+            {{ libelleNouveau }}
           </AppButton>
         </div>
       </div>
