@@ -17,6 +17,13 @@ const routes = [
     meta: { public: true },
   },
   {
+    // Lien de l'email d'invitation : accepter ou refuser de rejoindre un organisme
+    path: '/invitations/:token',
+    name: 'invitation-organisme',
+    component: () => import('../pages/auth/InvitationOrganismePage.vue'),
+    meta: { public: true },
+  },
+  {
     path: '/forgot-password',
     name: 'forgot-password',
     component: () => import('../pages/auth/ForgotPasswordPage.vue'),

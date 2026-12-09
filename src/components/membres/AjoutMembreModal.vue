@@ -1,11 +1,16 @@
 <script setup>
 /**
- * AjoutMembreModal — ajout d'un formateur ou d'un apprenant.
+ * AjoutMembreModal — ajout d'un formateur ou d'un apprenant, en deux temps.
  *
- * - Email inconnu : le compte est créé et reçoit une invitation
- *   (prénom et nom exigés par le backend).
- * - Email connu : le compte est ajouté à l'organisme ; s'il n'a jamais
- *   été activé, il reçoit un nouveau lien.
+ * 1. L'administrateur saisit l'adresse ; EduHub vérifie si elle a déjà un compte.
+ * 2. Selon la réponse :
+ *    - aucun compte : prénom, nom et genre, puis le compte est créé
+ *      et reçoit un lien d'activation ;
+ *    - compte déjà actif : rien à saisir, la personne reçoit une invitation
+ *      à accepter (7 jours) et n'entre dans l'organisme qu'après avoir
+ *      accepté ; d'ici là, seule son adresse est affichée ;
+ *    - compte jamais activé : rien à saisir, il est ajouté à l'organisme
+ *      avec un nouveau lien d'activation.
  *
  * Props :
  *   - tenantId
@@ -13,9 +18,10 @@
  *   - libelle : 'formateur' | 'apprenant' (texte affiché)
  * Émet :
  *   - fermer
- *   - ajoute (membre créé, avec invitation_envoyee)
+ *   - ajoute (membre créé avec invitation_envoyee, ou invitation
+ *     en attente avec en_attente_acceptation)
  */
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import AppButton from '../ui/AppButton.vue'
 import FormField from '../ui/FormField.vue'
 import TextInput from '../ui/TextInput.vue'
@@ -23,7 +29,8 @@ import AppSelect from '../ui/AppSelect.vue'
 import InfoBanner from '../ui/InfoBanner.vue'
 import { inviterMembre } from '../../services/membres'
 import { useFormulaire } from '../../composables/useFormulaire'
-import { erreurEmail } from '../../utils/validation'
+import { useVerificationEmail } from '../../composables/useVerificationEmail'
+import { erreurEmail, erreurTexte } from '../../utils/validation'
 
 const props = defineProps({
   tenantId: { type: [Number, String], required: true },
@@ -44,10 +51,13 @@ const chargement = ref(false)
 const erreurGenerale = ref('')
 const succes = ref('')
 
-// Prénom et nom : seul le backend sait si le compte existe déjà.
-const { erreur, quitter, modifier, toutVerifier, erreursDuServeur } = useFormulaire({
-  prenom: () => '',
-  nom: () => '',
+const { statut, verifier, reinitialiser: changerEmail, explication } = useVerificationEmail(props.tenantId)
+const nouveauCompte = computed(() => statut.value === 'nouveau')
+
+// Prénom et nom ne sont demandés (et donc vérifiés) que pour un nouveau compte
+const { erreur, quitter, modifier, toutVerifier, reinitialiser, erreursDuServeur } = useFormulaire({
+  prenom: () => (nouveauCompte.value ? erreurTexte(form.prenom, { libelle: 'Le prénom', max: 100 }) : ''),
+  nom: () => (nouveauCompte.value ? erreurTexte(form.nom, { libelle: 'Le nom', max: 100 }) : ''),
   email: () => erreurEmail(form.email),
 })
 
@@ -58,43 +68,67 @@ const champ = (nom) => ({
   onInput: () => modifier(nom),
 })
 
+const libelleBouton = computed(() =>
+  ({ invitation: "Envoyer l'invitation", nouveau: 'Ajouter', activation: 'Ajouter' })[statut.value] ?? 'Continuer'
+)
+
 const fermer = () => {
   if (!chargement.value) emit('fermer')
 }
 
-const ajouter = async () => {
+const envoyer = async (action) => {
   erreurGenerale.value = ''
-  if (!toutVerifier()) return
-
   chargement.value = true
   try {
-    const payload = Object.fromEntries(
-      Object.entries({ ...form, role: props.role })
-        .map(([k, v]) => [k, v.trim()])
-        .filter(([, v]) => v !== '')
-    )
-    const membre = await inviterMembre(props.tenantId, payload)
-
-    const nom = `${membre.utilisateur_prenom} ${membre.utilisateur_nom}`.trim() || membre.utilisateur_email
-    succes.value = membre.invitation_envoyee
-      ? `Invitation envoyée à ${membre.utilisateur_email}. Le lien d'activation est valable 72 heures.`
-      : `${nom} fait maintenant partie de l'organisme et peut se connecter avec son compte existant.`
-    emit('ajoute', membre)
+    await action()
   } catch (e) {
-    if (e.response?.status === 400) {
-      erreurGenerale.value = erreursDuServeur(e.response.data)
-    } else {
-      erreurGenerale.value = e.response?.data?.detail ?? "L'ajout a échoué. Réessayez."
-    }
+    erreurGenerale.value = e.response?.status === 400
+      ? erreursDuServeur(e.response.data)
+      : e.response?.data?.detail ?? "L'ajout a échoué. Réessayez."
   } finally {
     chargement.value = false
   }
 }
 
+// Étape 1 : l'adresse seule
+const continuer = () => {
+  if (!toutVerifier(['email'])) return
+  envoyer(() => verifier(form.email))
+}
+
+// Étape 2 : seuls les champs utiles sont envoyés
+const ajouter = () => {
+  if (!toutVerifier()) return
+  envoyer(async () => {
+    const champs = nouveauCompte.value ? { ...form } : { email: form.email }
+    const payload = Object.fromEntries(
+      Object.entries({ ...champs, role: props.role })
+        .map(([k, v]) => [k, v.trim()])
+        .filter(([, v]) => v !== '')
+    )
+    const membre = await inviterMembre(props.tenantId, payload)
+
+    succes.value = membre.en_attente_acceptation
+      ? `Invitation envoyée à ${membre.email}. Cette personne apparaîtra dans la liste une fois l'invitation acceptée.`
+      : `Invitation envoyée à ${membre.utilisateur_email}. Le lien d'activation est valable 72 heures.`
+    emit('ajoute', membre)
+  })
+}
+
+const soumettre = () => (statut.value ? ajouter() : continuer())
+
 // « Ajouter un autre » : on repart d'un formulaire vierge
 const recommencer = () => {
   Object.assign(form, { prenom: '', nom: '', email: '', genre: '' })
+  changerEmail()
+  reinitialiser()
   succes.value = ''
+}
+
+// « Modifier » l'adresse : retour à la première étape
+const modifierEmail = () => {
+  changerEmail()
+  erreurGenerale.value = ''
 }
 </script>
 
@@ -132,52 +166,68 @@ const recommencer = () => {
             </div>
           </div>
 
-          <form v-else class="flex flex-col gap-4" novalidate @submit.prevent="ajouter">
+          <form v-else class="flex flex-col gap-4" novalidate @submit.prevent="soumettre">
             <InfoBanner v-if="erreurGenerale" variant="error" :message="erreurGenerale" />
 
+            <!-- Étape 1 : l'adresse -->
             <FormField
+              v-if="!statut"
               label="Adresse e-mail"
               required
               :error="erreur('email')"
-              hint="Si ce compte existe déjà, il est simplement ajouté à l'organisme."
+              hint="EduHub vérifie d'abord si cette personne a déjà un compte."
             >
               <TextInput v-model="form.email" v-bind="champ('email')" type="email" placeholder="awa.diop@exemple.sn" :disabled="chargement" />
             </FormField>
 
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <FormField label="Prénom" :error="erreur('prenom')">
-                <TextInput v-model="form.prenom" v-bind="champ('prenom')" maxlength="100" placeholder="Awa" :disabled="chargement" />
-              </FormField>
-              <FormField label="Nom" :error="erreur('nom')">
-                <TextInput v-model="form.nom" v-bind="champ('nom')" maxlength="100" placeholder="Diop" :disabled="chargement" />
-              </FormField>
-            </div>
-            <p class="-mt-2 font-['Plus_Jakarta_Sans'] text-xs text-zinc-400">
-              Prénom et nom sont obligatoires pour un nouveau compte.
-            </p>
+            <!-- Étape 2 : l'adresse vérifiée, puis ce qui reste à saisir -->
+            <template v-else>
+              <div class="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 font-['Plus_Jakarta_Sans'] text-sm">
+                <span class="truncate text-gray-900">{{ form.email.trim() }}</span>
+                <button type="button" class="shrink-0 text-xs font-semibold text-indigo-600 hover:underline" :disabled="chargement" @click="modifierEmail">
+                  Modifier
+                </button>
+              </div>
 
-            <FormField label="Genre" hint="Facultatif : utilisé pour les statistiques femmes / hommes des rapports.">
-              <AppSelect
-                v-model="form.genre"
-                :options="GENRES"
-                placeholder="Non renseigné"
-                placeholder-selectable
-                :disabled="chargement"
-              />
-            </FormField>
+              <template v-if="nouveauCompte">
+                <p class="font-['Plus_Jakarta_Sans'] text-xs text-zinc-500">
+                  Aucun compte EduHub pour cette adresse : il sera créé et recevra un lien d'activation.
+                </p>
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <FormField label="Prénom" required :error="erreur('prenom')">
+                    <TextInput v-model="form.prenom" v-bind="champ('prenom')" maxlength="100" placeholder="Awa" :disabled="chargement" />
+                  </FormField>
+                  <FormField label="Nom" required :error="erreur('nom')">
+                    <TextInput v-model="form.nom" v-bind="champ('nom')" maxlength="100" placeholder="Diop" :disabled="chargement" />
+                  </FormField>
+                </div>
 
-            <InfoBanner
-              v-if="role === 'APPRENANT'"
-              variant="info"
-              message="L'inscription dans une promotion se fait depuis la page de la promotion, sans attendre l'activation du compte."
-            />
+                <FormField label="Genre" hint="Facultatif : utilisé pour les statistiques femmes / hommes des rapports.">
+                  <AppSelect
+                    v-model="form.genre"
+                    :options="GENRES"
+                    placeholder="Non renseigné"
+                    placeholder-selectable
+                    :disabled="chargement"
+                  />
+                </FormField>
+
+                <InfoBanner
+                  v-if="role === 'APPRENANT'"
+                  variant="info"
+                  message="L'inscription dans une promotion se fait depuis la page de la promotion, sans attendre l'activation du compte."
+                />
+              </template>
+
+              <InfoBanner v-else variant="info" :message="explication(form.email.trim())" />
+            </template>
 
             <div class="flex justify-end gap-3 border-t border-slate-100 pt-4">
               <AppButton type="button" variant="secondary" :disabled="chargement" @click="fermer">
                 Annuler
               </AppButton>
               <AppButton type="submit" :loading="chargement">
-                Ajouter
+                {{ libelleBouton }}
               </AppButton>
             </div>
           </form>
