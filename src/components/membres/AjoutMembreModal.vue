@@ -4,8 +4,11 @@
  *
  * - Email inconnu : le compte est créé et reçoit une invitation
  *   (prénom et nom exigés par le backend).
- * - Email connu : le compte est ajouté à l'organisme ; s'il n'a jamais
- *   été activé, il reçoit un nouveau lien.
+ * - Email d'un compte déjà actif : la personne reçoit une invitation à
+ *   accepter (7 jours). Elle n'entre dans l'organisme qu'après avoir
+ *   accepté ; d'ici là, seule son adresse est affichée.
+ * - Email d'un compte jamais activé : ajouté à l'organisme, avec un
+ *   nouveau lien d'activation.
  *
  * Props :
  *   - tenantId
@@ -13,7 +16,8 @@
  *   - libelle : 'formateur' | 'apprenant' (texte affiché)
  * Émet :
  *   - fermer
- *   - ajoute (membre créé, avec invitation_envoyee)
+ *   - ajoute (membre créé avec invitation_envoyee, ou invitation
+ *     en attente avec en_attente_acceptation)
  */
 import { reactive, ref } from 'vue'
 import AppButton from '../ui/AppButton.vue'
@@ -75,10 +79,10 @@ const ajouter = async () => {
     )
     const membre = await inviterMembre(props.tenantId, payload)
 
-    const nom = `${membre.utilisateur_prenom} ${membre.utilisateur_nom}`.trim() || membre.utilisateur_email
-    succes.value = membre.invitation_envoyee
-      ? `Invitation envoyée à ${membre.utilisateur_email}. Le lien d'activation est valable 72 heures.`
-      : `${nom} fait maintenant partie de l'organisme et peut se connecter avec son compte existant.`
+    succes.value = membre.en_attente_acceptation
+      ? `${membre.email} a déjà un compte EduHub : une invitation lui a été envoyée. ` +
+        `Elle apparaîtra dans la liste une fois l'invitation acceptée (valable 7 jours).`
+      : `Invitation envoyée à ${membre.utilisateur_email}. Le lien d'activation est valable 72 heures.`
     emit('ajoute', membre)
   } catch (e) {
     if (e.response?.status === 400) {
@@ -139,7 +143,7 @@ const recommencer = () => {
               label="Adresse e-mail"
               required
               :error="erreur('email')"
-              hint="Si ce compte existe déjà, il est simplement ajouté à l'organisme."
+              hint="Si cette personne a déjà un compte actif, elle reçoit une invitation à accepter."
             >
               <TextInput v-model="form.email" v-bind="champ('email')" type="email" placeholder="awa.diop@exemple.sn" :disabled="chargement" />
             </FormField>
@@ -169,7 +173,7 @@ const recommencer = () => {
             <InfoBanner
               v-if="role === 'APPRENANT'"
               variant="info"
-              message="L'inscription dans une promotion se fait depuis la page de la promotion, sans attendre l'activation du compte."
+              message="L'inscription dans une promotion se fait depuis la page de la promotion, sans attendre l'activation du compte. Une personne invitée avec un compte existant doit d'abord accepter l'invitation."
             />
 
             <div class="flex justify-end gap-3 border-t border-slate-100 pt-4">

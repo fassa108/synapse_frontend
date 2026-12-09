@@ -132,6 +132,15 @@ const creerEtInscrire = async () => {
     const payload = { prenom: form.prenom.trim(), nom: form.nom.trim(), email: form.email.trim(), role: 'APPRENANT' }
     if (form.genre) payload.genre = form.genre
     const membre = await inviterMembre(props.tenantId, payload)
+    // Compte déjà actif ailleurs : il doit d'abord accepter l'invitation,
+    // on ne peut donc pas encore l'inscrire dans la promotion.
+    if (membre.en_attente_acceptation) {
+      succes.value =
+        `${membre.email} a déjà un compte EduHub : une invitation à rejoindre l'organisme lui a été envoyée. ` +
+        `Vous pourrez l'inscrire dans la promotion une fois l'invitation acceptée.`
+      Object.assign(form, { prenom: '', nom: '', email: '', genre: '' })
+      return
+    }
     const nomComplet = `${membre.utilisateur_prenom} ${membre.utilisateur_nom}`.trim()
     membres.value.push(membre)
     const nb = await inscrire([membre.utilisateur], { [String(membre.utilisateur)]: nomComplet })

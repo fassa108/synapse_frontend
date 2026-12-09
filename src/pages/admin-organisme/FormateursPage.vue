@@ -13,6 +13,7 @@ import { useAuthStore } from '../../stores/auth'
 import SuspensionMembreModal from '../../components/membres/SuspensionMembreModal.vue'
 import AjoutMembreModal from '../../components/membres/AjoutMembreModal.vue'
 import MembreActions from '../../components/membres/MembreActions.vue'
+import InvitationsEnAttente from '../../components/membres/InvitationsEnAttente.vue'
 import { useRenvoiInvitation } from '../../composables/useRenvoiInvitation'
 import { getMembres } from '../../services/membres'
 
@@ -51,6 +52,11 @@ const charger = async () => {
   const membres = await getMembres(tenantId)
   formateurs.value = membres.filter((m) => m.role === 'FORMATEUR')
 }
+
+// Un compte existant invité apparaît dans les invitations, pas dans la liste
+const invitationsEnAttente = ref(null)
+const apresAjout = (resultat) =>
+  resultat.en_attente_acceptation ? invitationsEnAttente.value?.recharger() : charger()
 
 onMounted(async () => {
   try {
@@ -115,6 +121,9 @@ const nomFormateur = (m) =>
       <InfoBanner v-if="error" variant="error" :message="error" class="mb-4" />
       <InfoBanner v-if="retourRenvoi" :variant="retourRenvoi.variant" :message="retourRenvoi.message" class="mb-4" />
 
+      <!-- Comptes existants invités, pas encore membres -->
+      <InvitationsEnAttente ref="invitationsEnAttente" :tenant-id="tenantId" role="FORMATEUR" />
+
       <DataTable :columns="columns" :rows="paginated" :loading="loading">
         <template #cell-nom="{ row }">
           <div class="flex items-center gap-3">
@@ -163,7 +172,7 @@ const nomFormateur = (m) =>
       role="FORMATEUR"
       libelle="formateur"
       @fermer="showModal = false"
-      @ajoute="charger"
+      @ajoute="apresAjout"
     />
 
     <SuspensionMembreModal
