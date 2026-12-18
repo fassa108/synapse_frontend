@@ -25,6 +25,20 @@ L'application s'ouvre sur http://localhost:5173. Le backend accepte cette adress
 
 Pour une première connexion, on utilise le compte de l'administrateur SaaS défini dans le `.env` du backend. Depuis son espace, on crée un organisme avec son premier administrateur, qui reçoit par email un lien pour activer son compte. Un organisme peut aussi s'inscrire lui-même depuis la page publique `/inscription`, avec paiement par PayDunya. L'administrateur de l'organisme crée ensuite les formations, les promotions et les membres.
 
+## Avec Docker
+
+Le `docker-compose.yml` du dépôt `backend` construit cette application et la sert avec nginx sur http://localhost:5173 (service `frontend`). Un `docker compose up -d --build` lancé depuis `backend` démarre donc toute la plateforme, interface comprise.
+
+L'image se construit en deux étapes : `npm ci` puis `npm run build` dans une image Node 22, puis le contenu de `dist/` copié dans une image nginx. La configuration [nginx.conf](nginx.conf) renvoie `index.html` pour toute route inconnue, pour que Vue Router affiche la bonne page, et met en cache longtemps les fichiers de `assets/`, dont le nom change à chaque build.
+
+L'adresse de l'API est figée au moment du build. Par défaut c'est `http://localhost:8000/api/`. Pour en changer, définir `VITE_API_URL` avant de reconstruire :
+
+```bash
+VITE_API_URL=http://192.168.1.20:8000/api/ docker compose up -d --build frontend
+```
+
+Le conteneur ne recharge pas le code. Pour travailler sur l'interface, l'arrêter (`docker compose stop frontend`, depuis `backend`) et lancer `npm run dev`, qui prend le même port.
+
 ## Scripts
 
 | Commande | Rôle |
