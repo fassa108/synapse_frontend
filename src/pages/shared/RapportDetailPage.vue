@@ -43,7 +43,6 @@ const estApprenant = computed(() => authStore.role === 'APPRENANT')
 const d = computed(() => rapport.value?.donnees ?? {})
 const estBilan = computed(() => rapport.value?.type === 'APPRENANT')
 const statut = computed(() => rapport.value?.statut)
-const pret = computed(() => ['BROUILLON', 'VALIDE'].includes(statut.value))
 
 const titre = computed(() => {
   if (!rapport.value) return 'Rapport'
@@ -201,8 +200,8 @@ const etatBrief = {
               Rapports
             </AppButton>
             <AppButton
-              v-if="pret"
-              :variant="statut === 'VALIDE' ? 'primary' : 'secondary'"
+              v-if="statut === 'VALIDE'"
+              variant="primary"
               icon="fa-solid fa-file-pdf"
               :loading="action === 'pdf'"
               @click="pdf"
